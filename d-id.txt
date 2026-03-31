@@ -1,0 +1,676 @@
+import base64
+import time
+import requests
+import cv2
+import firebase_admin
+from firebase_admin import credentials, storage
+import os
+from datetime import datetime
+
+# --------- CONFIGURATION -----------
+
+## D-ID API
+API_KEY = "dmlzaHdhYWdrQGdtYWlsLmNvbQ:J8St8S5DYXo-yk8hbxu3O"
+BASE_URL = "https://api.d-id.com"
+
+## Firebase
+FIREBASE_CRED_PATH = r"C:\Users\thiru\Downloads\d-id-test-firebase-adminsdk-fbsvc-d4ff83f65b.json"
+FIREBASE_STORAGE_BUCKET = "d-id-test.firebasestorage.app"
+
+def get_headers():
+    auth = base64.b64encode(API_KEY.encode()).decode()
+    return {
+        "Authorization": f"Basic {auth}",
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+
+def initialize_firebase():
+    try:
+        if not firebase_admin._apps:
+            cred = credentials.Certificate(FIREBASE_CRED_PATH)
+            firebase_admin.initialize_app(cred, {'storageBucket': FIREBASE_STORAGE_BUCKET})
+        return storage.bucket()
+    except Exception as e:
+        print(f"❌ Firebase initialization failed: {e}")
+        raise
+
+def poll_status(endpoint, field="status", success="done"):
+    while True:
+        resp = requests.get(endpoint, headers=get_headers()).json()
+        status = resp.get(field)
+        print(f"Status: {status}")
+        if status == success:
+            return resp
+        if status in {"failed", "rejected", "error"}:
+            raise RuntimeError(f"Process failed: {resp}")
+        time.sleep(5)
+
+def upload_audio_to_firebase(local_path, bucket):
+    """Upload audio file to Firebase and return public URL"""
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    file_extension = os.path.splitext(local_path)[1]
+    blob_name = f"audio/{timestamp}_{os.path.basename(local_path)}"
+    
+    print(f"Uploading audio {local_path} to Firebase Storage...")
+    blob = bucket.blob(blob_name)
+    
+    # Set appropriate content type for audio
+    content_types = {
+        '.mp3': 'audio/mpeg',
+        '.wav': 'audio/wav',
+        '.m4a': 'audio/mp4',
+        '.aac': 'audio/aac'
+    }
+    content_type = content_types.get(file_extension.lower(), 'audio/mpeg')
+    
+    blob.upload_from_filename(local_path, content_type=content_type)
+    blob.make_public()
+    
+    print(f"✅ Audio uploaded: {blob.public_url}")
+    return blob.public_url
+
+def upload_to_firebase(local_path, bucket):
+    """Upload video file to Firebase and return public URL"""
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    blob_name = f"videos/{timestamp}_{os.path.basename(local_path)}"
+    
+    print(f"Uploading {local_path} to Firebase Storage...")
+    blob = bucket.blob(blob_name)
+    blob.upload_from_filename(local_path, content_type='video/mp4')
+    blob.make_public()
+    
+    print(f"✅ Uploaded: {blob.public_url}")
+    return blob.public_url.make_public()
+    
+    print(f"✅ Audio uploaded: {blob.public_url}")
+    return blob.public_url
+
+def verify_avatar(avatar_id):
+    """Verify avatar exists and get its details"""
+    print(f"🔍 Verifying avatar {avatar_id}...")
+    try:
+        # Try avatars endpoint first
+        r = requests.get(f"{BASE_URL}/scenes/avatars/{avatar_id}", headers=get_headers())
+        if r.status_code == 200:
+            avatar_details = r.json()
+            print(f"✅ Avatar found in scenes/avatars:")
+            print(f"   Name: {avatar_details.get('name', 'Unknown')}")
+            print(f"   Status: {avatar_details.get('status', 'Unknown')}")
+            print(f"   Type: scenes/avatars")
+            return avatar_details, "scenes/avatars"
+        
+        # Try clips/presenters endpoint 
+        r = requests.get(f"{BASE_URL}/clips/presenters/{avatar_id}", headers=get_headers())
+        if r.status_code == 200:
+            avatar_details = r.json()
+            print(f"✅ Avatar found in clips/presenters:")
+            print(f"   Name: {avatar_details.get('name', 'Unknown')}")
+            print(f"   Status: {avatar_details.get('status', 'Unknown')}")
+            print(f"   Type: clips/presenters")
+            return avatar_details, "clips/presenters"
+        
+        print(f"❌ Avatar {avatar_id} not found in either endpoint")
+        print(f"   scenes/avatars status: {r.status_code}")
+        
+        # Try a different approach - maybe it's a presenter
+        r2 = requests.get(f"{BASE_URL}/clips/presenters/{avatar_id}", headers=get_headers())
+        print(f"   clips/presenters status: {r2.status_code}")
+        
+        return None, None
+        
+    except Exception as e:
+        print(f"❌ Failed to verify avatar: {e}")
+        return None, None
+
+def list_my_avatars():
+    """Get list of user's avatars from multiple endpoints"""
+    print("\n📋 Fetching your avatars...")
+    all_avatars = []
+    
+    # Check scenes/avatars endpoint
+    try:
+        print("🔍 Checking scenes/avatars...")
+        r = requests.get(f"{BASE_URL}/scenes/avatars", headers=get_headers())
+        r.raise_for_status()
+        response_data = r.json()
+        
+        if isinstance(response_data, dict):
+            if 'avatars' in response_data:
+                avatars = response_data['avatars']
+            elif 'data' in response_data:
+                avatars = response_data['data']
+            else:
+                avatars = [response_data] if response_data else []
+        elif isinstance(response_data, list):
+            avatars = response_data
+        else:
+            avatars = []
+        
+        for avatar in avatars:
+            if isinstance(avatar, dict):
+                avatar['endpoint_type'] = 'scenes/avatars'
+                all_avatars.append(avatar)
+        
+        print(f"✅ Found {len(avatars)} avatars in scenes/avatars")
+        
+    except Exception as e:
+        print(f"⚠️ Failed to fetch from scenes/avatars: {e}")
+    
+    # Check clips/presenters endpoint
+    try:
+        print("🔍 Checking clips/presenters...")
+        r = requests.get(f"{BASE_URL}/clips/presenters", headers=get_headers())
+        r.raise_for_status()
+        response_data = r.json()
+        
+        if isinstance(response_data, dict):
+            if 'presenters' in response_data:
+                presenters = response_data['presenters']
+            elif 'data' in response_data:
+                presenters = response_data['data']
+            else:
+                presenters = [response_data] if response_data else []
+        elif isinstance(response_data, list):
+            presenters = response_data
+        else:
+            presenters = []
+        
+        for presenter in presenters:
+            if isinstance(presenter, dict):
+                presenter['endpoint_type'] = 'clips/presenters'
+                # Normalize the field names
+                if 'presenter_id' in presenter:
+                    presenter['id'] = presenter['presenter_id']
+                all_avatars.append(presenter)
+        
+        print(f"✅ Found {len(presenters)} presenters in clips/presenters")
+        
+    except Exception as e:
+        print(f"⚠️ Failed to fetch from clips/presenters: {e}")
+    
+    if not all_avatars:
+        print("❌ No avatars found in any endpoint.")
+        return []
+    
+    print(f"\n🎭 Found {len(all_avatars)} total avatar(s):")
+    print("-" * 80)
+    
+    for i, avatar in enumerate(all_avatars, 1):
+        name = avatar.get('name', 'Unnamed')
+        avatar_id = avatar.get('id', 'No ID')
+        status = avatar.get('status', 'unknown')
+        endpoint_type = avatar.get('endpoint_type', 'unknown')
+        created = avatar.get('created_at', 'Unknown')
+        if created != 'Unknown' and len(created) > 10:
+            created = created[:10]
+        
+        status_emoji = "✅" if status == "done" else "⚠️"
+        print(f"{i}. {name}")
+        print(f"   ID: {avatar_id}")
+        print(f"   Status: {status_emoji} {status}")
+        print(f"   Type: {endpoint_type}")
+        print(f"   Created: {created}")
+        print("-" * 80)
+    
+    return all_avatars
+
+def select_avatar(avatars):
+    """Let user select an avatar"""
+    ready_avatars = [a for a in avatars if a.get('status') == 'done']
+    
+    if not ready_avatars:
+        print("❌ No ready avatars found!")
+        return None, None
+    
+    print(f"\n✅ Ready avatars ({len(ready_avatars)}):")
+    for i, avatar in enumerate(ready_avatars, 1):
+        endpoint_type = avatar.get('endpoint_type', 'unknown')
+        print(f"{i}. {avatar['name']} (ID: {avatar['id']}) [{endpoint_type}]")
+    
+    while True:
+        try:
+            choice = input(f"\nSelect avatar (1-{len(ready_avatars)}): ").strip()
+            idx = int(choice) - 1
+            if 0 <= idx < len(ready_avatars):
+                selected = ready_avatars[idx]
+                print(f"✅ Selected: {selected['name']} ({selected.get('endpoint_type')})")
+                return selected['id'], selected.get('endpoint_type')
+            else:
+                print(f"❌ Enter number 1-{len(ready_avatars)}")
+        except ValueError:
+            print("❌ Enter a valid number")
+
+def create_consent_video(bucket):
+    """Handle consent video creation process"""
+    name = input("Enter name for the new avatar: ")
+    
+    # Create consent
+    print("\n📌 Creating consent...")
+    r = requests.post(f"{BASE_URL}/consents", headers=get_headers(), json={"language": "english"})
+    r.raise_for_status()
+    consent = r.json()
+    consent_id = consent["id"]
+    consent_text = consent["text"]
+    
+    # Display consent text clearly
+    print("\n" + "="*80)
+    print("🎯 CONSENT TEXT - READ EXACTLY AS WRITTEN:")
+    print("="*80)
+    print(consent_text)
+    print("="*80)
+    print("📝 IMPORTANT:")
+    print("- Replace '[user name]' with your actual name")
+    print("- Read every word exactly as written")
+    print("- Speak clearly in a quiet environment")
+    print("="*80)
+    
+    # Get consent video
+    consent_video_path = input("\nEnter path to your consent video: ").strip().strip('"')
+    
+    if not os.path.exists(consent_video_path):
+        print("❌ File not found!")
+        return None, None
+    
+    # Upload consent video
+    consent_url = upload_to_firebase(consent_video_path, bucket)
+    
+    # Submit consent
+    print("📌 Submitting consent...")
+    r = requests.post(
+        f"{BASE_URL}/consents/{consent_id}",
+        headers=get_headers(),
+        json={"name": name, "source_url": consent_url}
+    )
+    r.raise_for_status()
+    
+    print("⏳ Waiting for consent verification...")
+    poll_status(f"{BASE_URL}/consents/{consent_id}")
+    print("✅ Consent verified!")
+    
+    return consent_id, name
+
+def create_new_avatar(bucket):
+    """Create a brand new avatar"""
+    consent_id, name = create_consent_video(bucket)
+    if not consent_id:
+        return None
+    
+    # Get training video
+    print("\n📹 Training Video Requirements:")
+    print("- Duration: 60-300 seconds (1-5 minutes)")
+    print("- Clear video and audio quality")
+    print("- Natural speech and head movements")
+    print("- Good lighting")
+    
+    training_video_path = input("\nEnter path to your training video: ").strip().strip('"')
+    
+    if not os.path.exists(training_video_path):
+        print("❌ Training video not found!")
+        return None
+    
+    # Check duration
+    try:
+        cap = cv2.VideoCapture(training_video_path)
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        frame_count = cap.get(cv2.CAP_PROP_FRAME_COUNT)
+        duration = frame_count / fps if fps > 0 else 0
+        cap.release()
+        
+        print(f"📊 Duration: {duration:.1f}s ({duration/60:.1f} min)")
+        
+        if duration < 60:
+            print("⚠️ Video might be too short")
+        elif duration > 300:
+            print("⚠️ Video might be too long")
+        else:
+            print("✅ Duration looks good")
+            
+    except Exception as e:
+        print(f"⚠️ Could not check duration: {e}")
+    
+    # Upload training video
+    training_url = upload_to_firebase(training_video_path, bucket)
+    
+    # Create avatar
+    print("\n📌 Creating avatar...")
+    r = requests.post(
+        f"{BASE_URL}/scenes/avatars",
+        headers=get_headers(),
+        json={
+            "name": name,
+            "consent_id": consent_id,
+            "source_url": training_url,
+            "persist": True,
+            "show": True,
+        }
+    )
+    r.raise_for_status()
+    avatar = r.json()
+    avatar_id = avatar["id"]
+    
+    print("⏳ Processing avatar (this may take several minutes)...")
+    poll_status(f"{BASE_URL}/scenes/avatars/{avatar_id}")
+    
+    print(f"🎉 Avatar '{name}' created successfully!")
+    print(f"📝 Avatar ID: {avatar_id}")
+    return avatar_id
+
+def create_talking_video_with_avatar(avatar_id, endpoint_type, bucket):
+    """Create a talking video with the specified avatar using the correct endpoint"""
+    print(f"\n🎬 Creating talking video with avatar ID: {avatar_id}")
+    print(f"📍 Using endpoint type: {endpoint_type}")
+    
+    # Verify avatar first
+    avatar_details, verified_endpoint = verify_avatar(avatar_id)
+    if not avatar_details:
+        print("❌ Avatar verification failed!")
+        return None
+    
+    if avatar_details.get('status') != 'done':
+        print(f"❌ Avatar status is '{avatar_details.get('status')}', not 'done'. Cannot use this avatar.")
+        return None
+    
+    # Choose input type
+    print("\nChoose input type:")
+    print("1. 📝 Text (AI will generate speech)")
+    print("2. 🎵 Audio file (your own audio for lip-sync)")
+    
+    while True:
+        input_choice = input("Enter choice (1 or 2): ").strip()
+        if input_choice in ["1", "2"]:
+            break
+        print("❌ Please enter 1 or 2")
+    
+    # Prepare script based on input type
+    if input_choice == "1":
+        # Text input
+        script_text = input("\nEnter what you want the avatar to say: ")
+        script_config = {
+            "type": "text",
+            "input": script_text,
+        }
+    else:
+        # Audio input
+        print("\n🎵 Audio Input Mode:")
+        print("📋 Supported formats: MP3, WAV, M4A, AAC")
+        print("📋 Max duration: ~1 minute for best results")
+        print("📋 Clear speech recommended for good lip-sync")
+        
+        audio_path = input("\nEnter path to your audio file: ").strip().strip('"')
+        
+        if not os.path.exists(audio_path):
+            print("❌ Audio file not found!")
+            return None
+        
+        # Upload audio to Firebase
+        try:
+            audio_url = upload_audio_to_firebase(audio_path, bucket)
+        except Exception as e:
+            print(f"❌ Failed to upload audio: {e}")
+            return None
+        
+        script_config = {
+            "type": "audio",
+            "audio_url": audio_url,
+        }
+    
+    # Use different payloads based on endpoint type
+    if verified_endpoint == "clips/presenters":
+        print("🎯 Using Clips API for custom presenter...")
+        payload = {
+            "presenter_id": avatar_id,
+            "script": script_config
+        }
+        api_endpoint = f"{BASE_URL}/clips"
+        
+    else:
+        print("🎯 Using Custom Avatar with Scenes API...")
+        payload = {
+            "avatar_id": avatar_id,
+            "script": script_config,
+            "config": {
+                "stitch": True,
+                "fluent": False,
+            }
+        }
+        api_endpoint = f"{BASE_URL}/scenes"
+    
+    print(f"\n📤 Sending request to D-ID:")
+    print(f"   Avatar ID: {avatar_id}")
+    print(f"   Endpoint: {api_endpoint}")
+    if script_config.get('type') == 'text':
+        print(f"   Script: {script_config['input'][:50]}{'...' if len(script_config['input']) > 50 else ''}")
+    else:
+        print(f"   Audio URL: {script_config['audio_url']}")
+    print(f"   Payload: {payload}")
+    
+    print(f"\n📌 Generating talking video using {verified_endpoint}...")
+    try:
+        r = requests.post(
+            api_endpoint,
+            headers=get_headers(),
+            json=payload
+        )
+        
+        print(f"📋 D-ID Response Status: {r.status_code}")
+        print(f"📋 D-ID Response Headers: {dict(r.headers)}")
+        
+        if r.status_code != 201:
+            print(f"❌ Unexpected status code: {r.status_code}")
+            print(f"Response: {r.text}")
+            
+            # If clips failed, try talks with different payload
+            if verified_endpoint == "clips/presenters":
+                print("\n🔄 Clips failed, trying Talks API...")
+                return create_talking_video_with_talks_fallback(avatar_id, script_config, avatar_details)
+            
+            return None
+        
+        talk_response = r.json()
+        print(f"📋 API Response: {talk_response}")
+        
+        # Get the ID field (different for different endpoints)
+        if verified_endpoint == "clips/presenters":
+            talk_id = talk_response.get("id") or talk_response.get("clip_id")
+            status_endpoint = f"{BASE_URL}/clips/{talk_id}"
+        elif api_endpoint.endswith("/scenes"):
+            talk_id = talk_response["id"]
+            status_endpoint = f"{BASE_URL}/scenes/{talk_id}"
+        else:
+            talk_id = talk_response["id"]
+            status_endpoint = f"{BASE_URL}/talks/{talk_id}"
+        
+        print(f"📝 Processing ID: {talk_id}")
+        print("⏳ Processing video...")
+        
+        result = poll_status(status_endpoint)
+        print(f"📋 Final Result: {result}")
+        
+        video_url = result.get("result_url")
+        if video_url:
+            print(f"\n🎉 SUCCESS! Your video is ready!")
+            print(f"🔗 Watch here: {video_url}")
+            return video_url
+        else:
+            print("❌ No video URL returned")
+            print(f"Full result: {result}")
+            return None
+            
+    except Exception as e:
+        print(f"❌ Failed to create talking video: {e}")
+        if hasattr(e, 'response'):
+            try:
+                error_details = e.response.json()
+                print(f"Error details: {error_details}")
+            except:
+                print(f"Error response: {e.response.text}")
+        
+        # Try fallback approach
+        if verified_endpoint == "clips/presenters":
+            print("\n🔄 Trying fallback with Talks API...")
+            return create_talking_video_with_talks_fallback(avatar_id, script_config, avatar_details)
+        
+        return None
+
+def get_avatar_image_url(avatar_id):
+    """Try to get a static image URL for the avatar"""
+    print("🔍 Looking for avatar image URL...")
+    
+    # Try to get the avatar's thumbnail or static image
+    try:
+        r = requests.get(f"{BASE_URL}/scenes/avatars/{avatar_id}", headers=get_headers())
+        if r.status_code == 200:
+            avatar_data = r.json()
+            
+            # Look for image URLs in the response
+            possible_image_fields = ['thumbnail_url', 'preview_url', 'image_url', 'static_url']
+            for field in possible_image_fields:
+                if field in avatar_data and avatar_data[field]:
+                    image_url = avatar_data[field]
+                    if any(image_url.lower().endswith(ext) for ext in ['.jpg', '.jpeg', '.png']):
+                        print(f"✅ Found avatar image: {field}")
+                        return image_url
+            
+            print("⚠️ No image URL found in avatar data")
+            print(f"Available fields: {list(avatar_data.keys())}")
+            return None
+            
+    except Exception as e:
+        print(f"❌ Failed to get avatar image: {e}")
+        return None
+
+def create_talking_video_with_talks_fallback(avatar_id, script_config, avatar_details):
+    """Fallback method - try to find a static image for the avatar"""
+    print("🔄 Trying to find avatar static image...")
+    
+    # Try to get a static image URL for this avatar
+    image_url = get_avatar_image_url(avatar_id)
+    
+    if not image_url:
+        print("❌ Could not find a static image for this avatar")
+        print("💡 This might be a custom trained avatar that only works with newer endpoints")
+        return None
+    
+    payload = {
+        "source_url": image_url,
+        "script": script_config,
+        "config": {
+            "stitch": True,
+            "fluent": False,
+        }
+    }
+    
+    print(f"📤 Fallback payload with image: {payload}")
+    
+    try:
+        r = requests.post(f"{BASE_URL}/talks", headers=get_headers(), json=payload)
+        r.raise_for_status()
+        
+        talk_response = r.json()
+        talk_id = talk_response["id"]
+        
+        print("⏳ Processing video with image fallback...")
+        result = poll_status(f"{BASE_URL}/talks/{talk_id}")
+        
+        video_url = result.get("result_url")
+        if video_url:
+            print(f"\n🎉 SUCCESS with image fallback! Your video is ready!")
+            print(f"🔗 Watch here: {video_url}")
+            return video_url
+        else:
+            print("❌ Image fallback also failed - no video URL returned")
+            return None
+            
+    except Exception as e:
+        print(f"❌ Image fallback method also failed: {e}")
+        if hasattr(e, 'response'):
+            try:
+                error_details = e.response.json()
+                print(f"Error details: {error_details}")
+            except:
+                print(f"Error response: {e.response.text}")
+        return None
+
+def create_talking_video(avatar_id, bucket):
+    """Legacy function - wrapper for the new function"""
+    # First verify the avatar and determine endpoint
+    avatar_details, endpoint_type = verify_avatar(avatar_id)
+    if not avatar_details:
+        return None
+    
+    return create_talking_video_with_avatar(avatar_id, endpoint_type, bucket)
+
+def main():
+    print("🎭 D-ID Avatar Video Generator")
+    print("=" * 50)
+    
+    if not API_KEY:
+        print("❌ Please set your API_KEY in the script.")
+        return
+    
+    # Initialize Firebase
+    try:
+        bucket = initialize_firebase()
+    except Exception:
+        return
+    
+    # Main menu
+    print("\nWhat would you like to do?")
+    print("1. 📋 List my existing avatars")
+    print("2. 🎬 Create video with existing avatar")
+    print("3. 🆕 Create new avatar")
+    print("4. 🔧 Debug specific avatar ID")
+    print("5. ❌ Exit")
+    
+    while True:
+        choice = input("\nEnter your choice (1-5): ").strip()
+        
+        if choice == "1":
+            # List avatars
+            avatars = list_my_avatars()
+            if avatars:
+                input("\nPress Enter to continue...")
+            continue
+            
+        elif choice == "2":
+            # Use existing avatar
+            avatars = list_my_avatars()
+            if not avatars:
+                print("❌ No avatars found. Create one first!")
+                continue
+                
+            avatar_id, endpoint_type = select_avatar(avatars)
+            if avatar_id:
+                create_talking_video_with_avatar(avatar_id, endpoint_type, bucket)
+            break
+            
+        elif choice == "3":
+            # Create new avatar
+            avatar_id = create_new_avatar(bucket)
+            if avatar_id:
+                print("\n🎬 Now let's create a video with your new avatar!")
+                create_talking_video(avatar_id, bucket)
+            break
+            
+        elif choice == "4":
+            # Debug specific avatar
+            test_avatar_id = input("Enter avatar ID to debug: ").strip()
+            avatar_details, endpoint_type = verify_avatar(test_avatar_id)
+            if avatar_details:
+                print(f"\n✅ Avatar verification successful!")
+                use_it = input("Want to create a video with this avatar? (y/n): ").strip().lower()
+                if use_it == 'y':
+                    create_talking_video_with_avatar(test_avatar_id, endpoint_type, bucket)
+            break
+            
+        elif choice == "5":
+            # Exit
+            print("👋 Goodbye!")
+            break
+            
+        else:
+            print("❌ Invalid choice. Please enter 1, 2, 3, 4, or 5.")
+
+if __name__ == "__main__":
+    main()

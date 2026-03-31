@@ -1,0 +1,453 @@
+import requests
+import pyaudio
+import wave
+import threading
+import time
+import os
+import json
+
+API_KEY = "sk_32c1375cb315a01128b1f5026a6cfe8ba9715394c81fc6e0"  # replace with your ElevenLabs key
+
+
+def get_available_voices():
+    """Fetch all available voices from ElevenLabs API"""
+    voices_url = "https://api.elevenlabs.io/v1/voices"
+    voices_headers = {
+        "xi-api-key": API_KEY
+    }
+    
+    try:
+        response = requests.get(voices_url, headers=voices_headers)
+        if response.status_code == 200:
+            voices_data = response.json()
+            return voices_data.get('voices', [])
+        else:
+            print(f"Failed to fetch voices. Status: {response.status_code}")
+            print(f"Error: {response.text}")
+            return []
+    except Exception as e:
+        print(f"Error fetching voices: {e}")
+        return []
+
+def display_voice_menu(voices):
+    """Display available voices and let user choose"""
+    if not voices:
+        print("No voices available.")
+        return None
+        
+    print("\nAvailable Voices:")
+    print("-" * 50)
+    
+    for i, voice in enumerate(voices, 1):
+        voice_name = voice.get('name', 'Unknown')
+        voice_id = voice.get('voice_id', '')
+        category = voice.get('category', 'Unknown')
+        description = voice.get('description') or 'No description'
+        
+        print(f"{i:2d}. {voice_name}")
+        print(f"    ID: {voice_id}")
+        print(f"    Category: {category}")
+        print(f"    Description: {description[:80]}{'...' if len(description) > 80 else ''}")
+        print()
+    
+    while True:
+        try:
+            choice = input(f"Choose a voice (1-{len(voices)}) or 'q' to quit: ").strip().lower()
+            
+            if choice == 'q':
+                return None
+                
+            choice_num = int(choice)
+            if 1 <= choice_num <= len(voices):
+                selected_voice = voices[choice_num - 1]
+                print(f"\nSelected: {selected_voice['name']} (ID: {selected_voice['voice_id']})")
+                return selected_voice
+            else:
+                print(f"Please enter a number between 1 and {len(voices)}")
+                
+        except ValueError:
+            print("Please enter a valid number or 'q' to quit")
+
+def generate_speech_with_selected_voice(voice_id, voice_name):
+    """Generate speech using the selected voice"""
+    speech_url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
+    
+    speech_headers = {
+        "xi-api-key": API_KEY,
+        "Content-Type": "application/json",
+        "Accept": "audio/mpeg"
+    }
+    
+    speech_data = {
+        "text": "Hello, this is a test from ElevenLabs!, I am studying in sai university, I am a third year btech student</happy>, I am angry because I didnt get a slice of pizza from my friend and I wish he pukes it</anger>, enna solradhu nu theriyala",
+        "model_id": "eleven_multilingual_v2",
+        "voice_settings": {
+            "stability": 0.7,
+            "similarity_boost": 0.7
+        }
+    }
+    
+    print(f"\nGenerating speech with {voice_name}...")
+    response = requests.post(speech_url, headers=speech_headers, json=speech_data)
+    
+    if response.status_code == 200:
+        output_filename = f"output_{voice_name.replace(' ', '_').lower()}.mp3"
+        with open(output_filename, "wb") as f:
+            f.write(response.content)
+        print(f"Audio saved as {output_filename}")
+    else:
+        print(f"Failed to generate speech. Status: {response.status_code}")
+        print(f"Error: {response.text}")
+
+
+def edit_voice_metadata(voice_id, voice_name):
+    """Edit voice name and description"""
+    print(f"\nEditing voice: {voice_name} (ID: {voice_id})")
+    
+    # Get new name
+    new_name = input(f"Enter new name (current: {voice_name}) or press Enter to keep: ").strip()
+    if not new_name:
+        new_name = voice_name
+    
+    # Get new description
+    new_description = input("Enter new description (or press Enter to skip): ").strip()
+    
+    # Prepare the edit request
+    edit_url = f"https://api.elevenlabs.io/v1/voices/{voice_id}/edit"
+    edit_headers = {
+        "xi-api-key": API_KEY
+    }
+    
+    edit_data = {
+        "name": new_name
+    }
+    
+    if new_description:
+        edit_data["description"] = new_description
+    
+    print(f"\nUpdating voice...")
+    response = requests.post(edit_url, headers=edit_headers, data=edit_data)
+    
+    if response.status_code == 200:
+        print(f"Voice updated successfully!")
+        print(f"New name: {new_name}")
+        if new_description:
+            print(f"New description: {new_description}")
+    else:
+        print(f"Failed to update voice. Status: {response.status_code}")
+        print(f"Error: {response.text}")
+
+def display_voice_menu_with_actions(voices):
+    """Display available voices with action options"""
+    if not voices:
+        print("No voices available.")
+        return None, None
+        
+    print("\nAvailable Voices:")
+    print("-" * 50)
+    
+    for i, voice in enumerate(voices, 1):
+        voice_name = voice.get('name', 'Unknown')
+        voice_id = voice.get('voice_id', '')
+        category = voice.get('category', 'Unknown')
+        description = voice.get('description') or 'No description'
+        
+        print(f"{i:2d}. {voice_name}")
+        print(f"    ID: {voice_id}")
+        print(f"    Category: {category}")
+        print(f"    Description: {description[:80]}{'...' if len(description) > 80 else ''}")
+        print()
+    
+    while True:
+        try:
+            choice = input(f"Choose a voice (1-{len(voices)}) or 'q' to quit: ").strip().lower()
+            
+            if choice == 'q':
+                return None, None
+                
+            choice_num = int(choice)
+            if 1 <= choice_num <= len(voices):
+                selected_voice = voices[choice_num - 1]
+                print(f"\nSelected: {selected_voice['name']} (ID: {selected_voice['voice_id']})")
+                
+                # Ask what action to take
+                print("\nWhat would you like to do?")
+                print("1. Generate speech with this voice")
+                print("2. Edit voice metadata (name/description)")
+                
+                action = input("Choose action (1 or 2): ").strip()
+                
+                if action == "1":
+                    return selected_voice, "generate"
+                elif action == "2":
+                    # Check if it's a cloned voice (editable)
+                    if selected_voice.get('category') == 'cloned':
+                        return selected_voice, "edit"
+                    else:
+                        print("Only cloned voices can be edited. This is a premade voice.")
+                        continue
+                else:
+                    print("Invalid action. Please choose 1 or 2.")
+                    continue
+            else:
+                print(f"Please enter a number between 1 and {len(voices)}")
+                
+        except ValueError:
+            print("Please enter a valid number or 'q' to quit")
+
+def choose_voice_and_generate():
+    """Let user choose from available voices and generate speech"""
+    print("\nFetching available voices...")
+    voices = get_available_voices()
+    
+    if not voices:
+        print("Could not fetch voices. Please check your internet connection and try again.")
+        return
+    
+    selected_voice, action = display_voice_menu_with_actions(voices)
+    
+    if selected_voice and action:
+        voice_id = selected_voice['voice_id']
+        voice_name = selected_voice['name']
+        
+        if action == "generate":
+            generate_speech_with_selected_voice(voice_id, voice_name)
+        elif action == "edit":
+            edit_voice_metadata(voice_id, voice_name)
+    else:
+        print("No voice selected. Exiting.")
+
+
+# Voice recording and upload functionality
+class VoiceRecorder:
+    def _init_(self, api_key):
+        self.api_key = api_key
+        self.is_recording = False
+        self.audio_frames = []
+        self.audio = pyaudio.PyAudio()
+        self.stream = None
+        
+        # Audio recording settings
+        self.chunk = 1024
+        self.format = pyaudio.paInt16
+        self.channels = 1
+        self.rate = 44100
+        
+    def start_recording(self):
+        """Start recording audio from microphone"""
+        if self.is_recording:
+            print("Already recording!")
+            return
+            
+        print("Starting recording... Press Enter to stop.")
+        self.is_recording = True
+        self.audio_frames = []
+        
+        self.stream = self.audio.open(
+            format=self.format,
+            channels=self.channels,
+            rate=self.rate,
+            input=True,
+            frames_per_buffer=self.chunk
+        )
+        
+        # Start recording in a separate thread
+        self.recording_thread = threading.Thread(target=self._record_audio)
+        self.recording_thread.start()
+        
+    def _record_audio(self):
+        """Internal method to record audio frames"""
+        while self.is_recording:
+            try:
+                data = self.stream.read(self.chunk, exception_on_overflow=False)
+                self.audio_frames.append(data)
+            except Exception as e:
+                print(f"Error during recording: {e}")
+                break
+                
+    def stop_recording(self, filename="recorded_voice.wav"):
+        """Stop recording and save to file"""
+        if not self.is_recording:
+            print("Not currently recording!")
+            return None
+            
+        print("Stopping recording...")
+        self.is_recording = False
+        
+        if self.recording_thread:
+            self.recording_thread.join()
+            
+        if self.stream:
+            self.stream.stop_stream()
+            self.stream.close()
+            
+        # Save recorded audio to file
+        with wave.open(filename, 'wb') as wf:
+            wf.setnchannels(self.channels)
+            wf.setsampwidth(self.audio.get_sample_size(self.format))
+            wf.setframerate(self.rate)
+            wf.writeframes(b''.join(self.audio_frames))
+            
+        print(f"Recording saved as {filename}")
+        return filename
+        
+    def upload_voice_to_elevenlabs(self, audio_file_path, voice_name, description="Custom voice clone"):
+        """Upload recorded voice to ElevenLabs for voice cloning"""
+        if not os.path.exists(audio_file_path):
+            print(f"Audio file {audio_file_path} not found!")
+            return None
+            
+        url = "https://api.elevenlabs.io/v1/voices/add"
+        
+        headers = {
+            "xi-api-key": self.api_key
+        }
+        
+        # Prepare multipart form data
+        with open(audio_file_path, 'rb') as audio_file:
+            files = {
+                'files': (os.path.basename(audio_file_path), audio_file, 'audio/wav')
+            }
+            
+            data = {
+                'name': voice_name,
+                'description': description,
+                'remove_background_noise': 'true'
+            }
+            
+            print(f"Uploading voice '{voice_name}' to ElevenLabs...")
+            response = requests.post(url, headers=headers, files=files, data=data)
+            
+        if response.status_code == 200:
+            result = response.json()
+            voice_id = result.get('voice_id')
+            print(f"Voice uploaded successfully!")
+            print(f"Voice ID: {voice_id}")
+            print(f"Voice Name: {result.get('name')}")
+            return voice_id
+        else:
+            print(f"Failed to upload voice. Status: {response.status_code}")
+            print(f"Error: {response.text}")
+            return None
+            
+    def cleanup(self):
+        """Clean up audio resources"""
+        if self.stream:
+            self.stream.close()
+        self.audio.terminate()
+
+def record_and_upload_voice():
+    """Interactive function to record and upload voice"""
+    recorder = VoiceRecorder(API_KEY)
+    
+    try:
+        # Get voice details from user
+        voice_name = input("Enter a name for your voice clone: ").strip()
+        if not voice_name:
+            voice_name = "My Custom Voice"
+            
+        description = input("Enter a description (optional): ").strip()
+        if not description:
+            description = "Custom voice clone created via API"
+        
+        # Start recording
+        recorder.start_recording()
+        
+        # Wait for user to press Enter
+        input()  # This will block until user presses Enter
+        
+        # Stop recording and save
+        audio_file = recorder.stop_recording()
+        
+        if audio_file:
+            # Upload to ElevenLabs
+            voice_id = recorder.upload_voice_to_elevenlabs(audio_file, voice_name, description)
+            
+            if voice_id:
+                print(f"\nSuccess! You can now use voice ID: {voice_id}")
+                print(f"To use this voice, update the VOICE_ID variable in the script to: {voice_id}")
+                
+                # Ask if user wants to test the new voice
+                test_voice = input("\nWould you like to test the new voice? (y/n): ").lower().strip()
+                if test_voice == 'y' or test_voice == 'yes':
+                    test_new_voice(voice_id)
+            else:
+                print("Failed to upload voice. Please try again.")
+        
+    except KeyboardInterrupt:
+        print("\nRecording cancelled.")
+    except Exception as e:
+        print(f"Error: {e}")
+    finally:
+        recorder.cleanup()
+
+def test_new_voice(voice_id):
+    """Test the newly created voice with sample text"""
+    test_url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
+    
+    test_headers = {
+        "xi-api-key": API_KEY,
+        "Content-Type": "application/json",
+        "Accept": "audio/mpeg"
+    }
+    
+    test_data = {
+        "text": "Hello! This is a test of your newly created voice clone. How does it sound?",
+        "model_id": "eleven_multilingual_v2",
+        "voice_settings": {
+            "stability": 0.7,
+            "similarity_boost": 0.7
+        }
+    }
+    
+    print("Generating test audio with your new voice...")
+    response = requests.post(test_url, headers=test_headers, json=test_data)
+    
+    if response.status_code == 200:
+        test_filename = f"test_voice_{voice_id[:8]}.mp3"
+        with open(test_filename, "wb") as f:
+            f.write(response.content)
+        print(f"Test audio saved as {test_filename}")
+    else:
+        print(f"Failed to generate test audio: {response.status_code}")
+
+def main_menu():
+    """Display main menu and handle user choices"""
+    while True:
+        print("\n" + "="*50)
+        print("ElevenLabs Voice Tools")
+        print("="*50)
+        print("1. Choose from available voices (generate speech or edit)")
+        print("2. Record and upload new voice")
+        print("3. Exit")
+        
+        choice = input("\nChoose an option (1, 2, or 3): ").strip()
+        
+        if choice == "1":
+            choose_voice_and_generate()
+        elif choice == "2":
+            print("\nVoice Recording Mode")
+            print("Make sure you have a good microphone and are in a quiet environment.")
+            print("You'll need to speak for at least 30 seconds for good voice cloning results.")
+            input("Press Enter when ready to start...")
+            record_and_upload_voice()
+        elif choice == "3":
+            print("\nThank you for using ElevenLabs Voice Tools!")
+            break
+        else:
+            print("\nInvalid choice. Please select 1, 2, or 3.")
+        
+        # Ask if user wants to continue
+        print("\n" + "-"*50)
+        while True:
+            continue_choice = input("Would you like to perform another action? (y/n): ").strip().lower()
+            if continue_choice in ['y', 'yes']:
+                break  # Continue to main menu
+            elif continue_choice in ['n', 'no']:
+                print("\nThank you for using ElevenLabs Voice Tools!")
+                return  # Exit the main_menu function
+            else:
+                print("Please enter 'y' for yes or 'n' for no.")
+
+if _name_ == "_main_":
+    main_menu()
